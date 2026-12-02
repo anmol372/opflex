@@ -1,0 +1,83 @@
+name: Stale image retry rehearsal
+on:
+  push:
+    tags: ['0.0.20261201.3']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: stale-image-rehearsal-20261201
+  queue: max
+
+jobs:
+  publish:
+    if: github.repository == 'anmol372/opflex' && github.event.deleted == false && github.ref == 'refs/tags/0.0.20261201.3'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    environment: gha-rehearsal
+    env:
+      CICD_SHA: 6d9f6b98c1dcc0d9fdfbbf6922ed2e72bc22abed
+      CI_IMAGE_WORKFLOW: stale-image-rehearsal.yml
+      GHA_TRIGGER_TAG: ${{ github.ref_name }}
+      TRAVIS_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: noironetworks/cicd
+          ref: ${{ env.CICD_SHA }}
+          path: helper
+          persist-credentials: false
+      - name: Reject an old run before registry login
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$(git -C helper rev-parse HEAD)" == "$CICD_SHA" ]]
+          git fetch --no-tags origin "refs/tags/$GHA_TRIGGER_TAG"
+          [[ "$(git cat-file -t FETCH_HEAD)" == tag ]]
+          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$TRAVIS_COMMIT" ]]
+          tag_object="$(git rev-parse FETCH_HEAD)"
+          echo "CI_EXPECTED_TAG_OBJECT=$tag_object" >> "$GITHUB_ENV"
+          CI_EXPECTED_TAG_OBJECT="$tag_object" PYTHONPATH="$PWD/helper/travis" python3 -c 'from image_publication import PublicationGuard; PublicationGuard().check()'
+      - name: Build and publish six-hour personal canary tags
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QUAY_USERNAME: ${{ secrets.QUAY_REHEARSAL_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_REHEARSAL_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/quay-rehearsal"
+          install -d -m 700 "$DOCKER_CONFIG"
+          trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
+          printf '%s' "$QUAY_TOKEN" | docker login quay.io --username "$QUAY_USERNAME" --password-stdin
+          unset QUAY_TOKEN QUAY_USERNAME
+          context="$(mktemp -d)"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$context/run-id.txt"
+          cat > "$context/Dockerfile" <<'DOCKERFILE'
+          FROM scratch
+          LABEL quay.expires-after=6h
+          COPY run-id.txt /run-id.txt
+          DOCKERFILE
+          repository=quay.io/anmrasto/opflex-build
+          dated="gha-stale-check-20261201.$GITHUB_RUN_ID"
+          alias=gha-stale-check-20261201.z
+          docker build --tag "$repository:$dated" "$context"
+          for tag in "$dated" "$alias"; do
+            docker tag "$repository:$dated" "$repository:$tag"
+            PYTHONPATH="$PWD/helper/travis" python3 -c 'from image_publication import PublicationGuard; PublicationGuard().check()'
+            env -u GITHUB_TOKEN docker push "$repository:$tag"
+          done
+          for tag in "$dated" "$alias"; do
+            url="https://quay.io/api/v1/repository/anmrasto/opflex-build/tag/?specificTag=$tag&onlyActiveTags=true"
+            curl --retry 3 -fsS "$url" | jq -e --arg tag "$tag" '.tags | map(select(.name == $tag)) | select(length == 1) | .[0] | select(.end_ts - .start_ts == 21600) | {name,manifest_digest,start_ts,end_ts}' >> canary.jsonl
+          done
+          jq -e -s 'length == 2 and .[0].manifest_digest == .[1].manifest_digest' canary.jsonl
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: stale-image-quay-readback
+          path: canary.jsonl
+          if-no-files-found: error
