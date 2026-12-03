@@ -1,0 +1,112 @@
+name: MMR OpFlex live base alias rehearsal
+
+on:
+  push:
+    tags:
+      - '0.0.20261203.21'
+      - '0.0.20261203.21-opflex-build-base'
+      - '0.0.20261203.22'
+      - '0.0.20261203.22-opflex-build-base'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  publish-base:
+    if: github.repository == 'anmol372/opflex' && github.event_name == 'push' && github.event.deleted == false && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: gha-rehearsal
+    concurrency:
+      group: ${{ format('mmr-live-base-20261203-{0}', startsWith(github.ref_name, '0.0.20261203.21') && '21' || '22') }}
+      queue: max
+    env:
+      CICD_SHA: 99601dd486998feda22c22f588e04f116d43e916
+      CI_IMAGE_WORKFLOW: opflex-images.yml
+      GHA_TRIGGER_TAG: ${{ github.ref_name }}
+      TRAVIS_COMMIT: ${{ github.sha }}
+    steps:
+      - name: Check out the reviewed base guard
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: anmol372/cicd
+          ref: ${{ env.CICD_SHA }}
+          path: helper
+          persist-credentials: false
+      - name: Verify ownership before registry login
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          case "$GHA_TRIGGER_TAG" in
+            0.0.20261203.21|0.0.20261203.21-opflex-build-base|0.0.20261203.22|0.0.20261203.22-opflex-build-base) ;;
+            *) echo "Unexpected rehearsal tag" >&2; exit 1 ;;
+          esac
+          [[ "$(git -C helper rev-parse HEAD)" == "$CICD_SHA" ]]
+          ref="refs/tags/$GHA_TRIGGER_TAG"
+          refs="$(env -u GITHUB_TOKEN git ls-remote --exit-code https://github.com/anmol372/opflex.git "$ref" "$ref^{}")"
+          tag_object="$(awk -v ref="$ref" '$2==ref {print $1}' <<< "$refs")"
+          source_commit="$(awk -v ref="$ref^{}" '$2==ref {print $1}' <<< "$refs")"
+          [[ "$tag_object" =~ ^[0-9a-f]{40}$ && "$source_commit" == "$TRAVIS_COMMIT" ]]
+          printf 'CI_EXPECTED_TAG_OBJECT=%s\n' "$tag_object" >> "$GITHUB_ENV"
+          CI_EXPECTED_TAG_OBJECT="$tag_object" python3 helper/travis/image_publication.py check-current --opflex-base
+      - name: Publish and verify personal Quay aliases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          QUAY_USERNAME: ${{ secrets.QUAY_REHEARSAL_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_REHEARSAL_TOKEN }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/mmr-live-quay"
+          install -d -m 700 "$DOCKER_CONFIG"
+          context="$(mktemp -d)"
+          trap 'rm -f "$DOCKER_CONFIG/config.json"; rm -rf "$context"' EXIT
+          : "${QUAY_USERNAME:?}" "${QUAY_TOKEN:?}"
+          printf '%s' "$QUAY_TOKEN" | env -u GITHUB_TOKEN docker login quay.io --username "$QUAY_USERNAME" --password-stdin
+          unset QUAY_TOKEN QUAY_USERNAME
+          printf '%s\n' "$GITHUB_RUN_ID" > "$context/run-id.txt"
+          cat > "$context/Dockerfile" <<'DOCKERFILE'
+          FROM scratch
+          LABEL quay.expires-after=6h
+          COPY run-id.txt /run-id.txt
+          DOCKERFILE
+          repository=quay.io/anmrasto/opflex-build
+          release="${GHA_TRIGGER_TAG%-opflex-build-base}"
+          plain="$release.81c2369"
+          dated="$plain.120326.$GITHUB_RUN_NUMBER"
+          env -u GITHUB_TOKEN docker build --tag "$repository:$dated" "$context"
+          for tag in "$dated" "$plain" "$plain.z"; do
+            if [[ "$tag" != "$dated" ]]; then
+              env -u GITHUB_TOKEN docker tag "$repository:$dated" "$repository:$tag"
+            fi
+            python3 helper/travis/image_publication.py check-current --opflex-base
+            env -u GITHUB_TOKEN docker push "$repository:$tag" | tee "$context/push.log"
+            digest="$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$context/push.log")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            endpoint="https://quay.io/api/v1/repository/anmrasto/opflex-build/tag/?specificTag=$tag&onlyActiveTags=true"
+            row=""
+            for attempt in {1..10}; do
+              if row="$(curl --retry 2 --max-time 12 -fsS "$endpoint" |
+                jq -ec --arg tag "$tag" --arg digest "$digest" '
+                  .tags | map(select(.name == $tag)) | select(length == 1) | .[0]
+                  | select(.manifest_digest == $digest and (.end_ts - .start_ts == 21600))
+                  | {name,manifest_digest,start_ts,end_ts}
+                ')"; then
+                break
+              fi
+              sleep 2
+            done
+            [[ -n "$row" ]]
+            printf '%s\n' "$row" | tee -a quay-readback.jsonl
+          done
+          jq -es 'length == 3 and (map(.manifest_digest) | unique | length == 1)' quay-readback.jsonl
+      - name: Retain Quay digest and expiry readback
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: quay-readback-${{ github.run_id }}-${{ github.run_attempt }}
+          path: quay-readback.jsonl
+          if-no-files-found: error
+          retention-days: 14
