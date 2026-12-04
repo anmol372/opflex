@@ -105,13 +105,13 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          expected_workflow=anmol372/opflex:push:refs/heads/anmrasto/gha-rehearsal-20261119
           [[ "${REVIEWED_SOURCE_SHA}" =~ ^[0-9a-f]{40}$ &&
              "${TRAVIS_COMMIT}" == "${REVIEWED_SOURCE_SHA}" &&
              "${REVIEWED_CICD_SHA}" =~ ^[0-9a-f]{40}$ &&
              "${CICD_COMMIT}" == "${REVIEWED_CICD_SHA}" &&
              "${TRAVIS_TAG}" == "0.0.20261203.31" && "${UPSTREAM_ID}" == "81c2369" &&
-             "${GITHUB_REPOSITORY}:${GITHUB_EVENT_NAME}:${GITHUB_REF}" ==
-               "anmol372/opflex:push:refs/heads/anmrasto/gha-rehearsal-20261119" ]] || {
+             "${GITHUB_REPOSITORY}:${GITHUB_EVENT_NAME}:${GITHUB_REF}" == "${expected_workflow}" ]] || {
             echo '::error::Unexpected rehearsal identity or destination scope'; exit 1;
           }
 
