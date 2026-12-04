@@ -12,8 +12,8 @@ env:
   REVIEWED_SOURCE_SHA: 5b471e8f95aa9ff15bb90958a20cbc6521631f0d
   REVIEWED_CICD_SHA: 2a13606adac6dfac92754c3ec227dd3fd8053f3d
   REHEARSAL_RELEASE: 0.0.20261203.31
-  REHEARSAL_OPERATION: base
-  REHEARSAL_BASE_DIGEST: ''
+  REHEARSAL_OPERATION: runtime
+  REHEARSAL_BASE_DIGEST: sha256:5f3d3108cf7028ca7691e577d674136fb308d40c6b9aa1c89473cb11ffa88b9f
 
 jobs:
   resolve:
@@ -65,8 +65,8 @@ jobs:
           set -Eeuo pipefail
           python3 "${RUNNER_TEMP}/cicd/travis/rehearsal_inputs.py" \
             --source-directory "${GITHUB_WORKSPACE}" --source-ref="${REVIEWED_SOURCE_SHA}" \
-            --test-version="${REHEARSAL_RELEASE}" --stream="z" \
-            --rc-number="" --operation="${REHEARSAL_OPERATION}" \
+            --test-version="${REHEARSAL_RELEASE}" --stream="rc" \
+            --rc-number="1" --operation="${REHEARSAL_OPERATION}" \
             --base-digest="${REHEARSAL_BASE_DIGEST}" --github-output "${GITHUB_OUTPUT}"
 
   build-and-publish:
